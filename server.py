@@ -1,6 +1,8 @@
 from socket  import *
-from constCS import SERVER_HOST, PORT
-import json, statistics
+from constCS import SERVER_HOST, PORT_ST, BACKLOG
+from rede import recv_all
+import argparse, json, statistics, signal
+
 
 """
 	pelo visto eh 3 dessas aspas duplas
@@ -80,30 +82,43 @@ def processar(req):
 	return {"status": "sucesso", "resultados": resultados}
 		
 
-def init_server():
+def init_server(port=PORT_ST):
+	# versão single-threaded: uma requisição de cada vez, tudo na thread principal
 	server_socket = socket(AF_INET, SOCK_STREAM)
-	server_socket.bind((SERVER_HOST, PORT))
-	server_socket.listen(5)
+	server_socket.setsockopt(SOL_SOCKET, SO_REUSEADDR, 1) # pra poder reiniciar sem esperar a porta liberar
+	server_socket.bind((SERVER_HOST, port))
+	server_socket.listen(BACKLOG)
+	print(f"servidor single-threaded escutando em {SERVER_HOST}:{port}", flush=True)
+	atendidas = 0
 	try:
 		while True:
 			conn, addr = server_socket.accept() # esperar alguem aceitar a conexao
 			try:
-				data = conn.recv(4096)
+				data = recv_all(conn) # lê a requisição inteira (antes era recv(4096))
 				if data:
 					req = json.loads(data.decode('utf-8'))
 					res = processar(req)
 
 					conn.sendall(json.dumps(res).encode('utf-8'))
-					
+					atendidas += 1
+
 			except Exception as e:
-				print(f"Erro ao processar requisição {e}")
+				print(f"Erro ao processar requisição {e}", flush=True)
 			finally:
 				conn.close() # fechar a conexao
 	except KeyboardInterrupt:
 		print("encerrando servidor com ctrel+C")
 	finally:
 		server_socket.close()
-		print("\nFechando socket e liberando porta")
+		print(f"\nFechando socket e liberando porta ({atendidas} requisições atendidas)")
+
+def encerrar(signum, frame):
+	# kill (SIGTERM, usado pelo aws/servidor.sh) encerra igual ao ctrl+C
+	raise KeyboardInterrupt
+
 
 if __name__ == '__main__':
-	init_server()
+	signal.signal(signal.SIGTERM, encerrar)
+	parser = argparse.ArgumentParser(description='servidor single-threaded')
+	parser.add_argument('--port', type=int, default=PORT_ST)
+	init_server(parser.parse_args().port)

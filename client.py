@@ -1,41 +1,53 @@
-from socket  import *
-from constCS import CLIENT_HOST, PORT #-
-import json
+from constCS import CLIENT_HOST, PORT_ST
+from rede import enviar_requisicao
+from gerador import gerar_requisicoes, OPERACOES
+import argparse, json, time
 
-def execute(data, operations):
-    client_socket = socket(AF_INET, SOCK_STREAM)
 
+def execute(data, operations, host=CLIENT_HOST, port=PORT_ST):
+    # mesma interface da ASR04: manda os dados e as operações, devolve a resposta
     try:
-        client_socket.connect((CLIENT_HOST, PORT))
-
-        payload = {
-            "dados": data,
-            "operacoes": operations
-        }
-
-        client_socket.sendall(json.dumps(payload).encode("utf-8"))
-        resposta_bytes = client_socket.recv(4096)
-        if resposta_bytes:
-            return json.loads(resposta_bytes.decode("utf-8"))
-        else:
-            print("n tem dados no servidor")
-            return None
+        resposta, _ = enviar_requisicao(host, port, {"dados": data, "operacoes": operations})
+        return resposta
     except Exception as e:
         print(f"deu o erro {e}")
         return None
-    finally:
-        client_socket.close()
+
+
+def rodar_sequencial(reqs, host, port):
+    """
+    cliente single-threaded: manda as requisições uma de cada vez, sempre esperando
+    a resposta da anterior antes de mandar a próxima.
+    retorna uma lista com {"resposta", "latencia", "erro"} na mesma ordem de reqs.
+    """
+    resultados = []
+    for req in reqs:
+        try:
+            resposta, latencia = enviar_requisicao(host, port, req)
+            resultados.append({"resposta": resposta, "latencia": latencia, "erro": None})
+        except Exception as e:
+            resultados.append({"resposta": None, "latencia": None, "erro": repr(e)})
+    return resultados
 
 
 if __name__ == "__main__":
-    data = [10, 20, 30, 30, 45, 50] # dados
-    # essas sao todas as operacoes que sao validas no servidor.
-    operations = [
-        "soma",
-        "desvio_padrao_variancia",
-        "z_score",
-        "converter_base"
-    ]
+    parser = argparse.ArgumentParser(description='cliente single-threaded')
+    parser.add_argument('--host', default=CLIENT_HOST)
+    parser.add_argument('--port', type=int, default=PORT_ST)
+    parser.add_argument('--auto', type=int, metavar='N',
+                        help='gera N requisições aleatórias e manda em sequência')
+    parser.add_argument('--seed', type=int, default=42)
+    args = parser.parse_args()
 
-    ans = execute(data, operations)
-    print(json.dumps(ans, indent=4, ensure_ascii=False))
+    if args.auto:
+        reqs = gerar_requisicoes(args.auto, args.seed)
+        inicio = time.perf_counter()
+        resultados = rodar_sequencial(reqs, args.host, args.port)
+        total = time.perf_counter() - inicio
+        falhas = sum(1 for r in resultados if r["erro"])
+        print(f"{len(reqs)} requisições em sequência para {args.host}:{args.port}: "
+              f"{total:.3f} s ({len(reqs)/total:.1f} req/s), {falhas} falhas")
+    else:
+        data = [10, 20, 30, 30, 45, 50] # dados
+        ans = execute(data, OPERACOES, args.host, args.port)
+        print(json.dumps(ans, indent=4, ensure_ascii=False))
